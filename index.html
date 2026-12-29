@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>哈夫曼树构建过程可视化</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root {
+    --bg: #f0f4fa;
+    --card: #ffffff;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --leaf: #10b981;
+    --leaf-stroke: #047857;
+    --internal: #f59e0b;
+    --internal-stroke: #b45309;
+    --select: #ef4444;
+    --new: #8b5cf6;
+    --text: #1e293b;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --shadow: 0 4px 16px rgba(15, 23, 42, .08);
+  }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    background: linear-gradient(120deg, #1e3a8a, #2563eb);
+    color: #fff;
+    padding: 18px 28px;
+    box-shadow: var(--shadow);
+  }
+  header h1 { font-size: 22px; font-weight: 700; }
+  header p { font-size: 13px; opacity: .85; margin-top: 4px; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 18px;
+    max-width: 1400px;
+    margin: 18px auto;
+    padding: 0 18px;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--card);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    padding: 18px;
+  }
+  .card h2 {
+    font-size: 15px;
+    color: var(--primary-dark);
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* ===== 舞台区 ===== */
+  .stage-card { display: flex; flex-direction: column; }
+  .svg-wrap {
+    width: 100%;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  svg { display: block; width: 100%; height: 520px; }
+
+  .node-g { transition: transform .55s cubic-bezier(.34, 0, .2, 1); cursor: default; }
+  .node-g circle { stroke-width: 2.5; }
+  .node-g.leaf circle { fill: var(--leaf); stroke: var(--leaf-stroke); }
+  .node-g.internal circle { fill: var(--internal); stroke: var(--internal-stroke); }
+  .node-g.selected circle { stroke: var(--select); stroke-width: 4; animation: pulse 1s infinite; }
+  .node-g.fresh circle { stroke: var(--new); stroke-width: 4; }
+  @keyframes pulse {
+    0%, 100% { stroke-opacity: 1; }
+    50% { stroke-opacity: .35; }
+  }
+  .node-g text { fill: #fff; text-anchor: middle; font-weight: 700; }
+  .node-g .lbl { font-size: 12px; }
+  .node-g .wgt { font-size: 14px; }
+  .node-g.internal .wgt { font-size: 15px; }
+  .pop-in { animation: popIn .45s cubic-bezier(.34, 1.56, .64, 1); }
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(.3); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .edge-line {
+    stroke: #94a3b8;
+    stroke-width: 2;
+    transition: x1 .55s cubic-bezier(.34, 0, .2, 1), y1 .55s cubic-bezier(.34, 0, .2, 1),
+                x2 .55s cubic-bezier(.34, 0, .2, 1), y2 .55s cubic-bezier(.34, 0, .2, 1);
+  }
+  .edge-label { transition: transform .55s cubic-bezier(.34, 0, .2, 1); }
+  .edge-label rect { fill: #fff; stroke: #cbd5e1; stroke-width: 1; }
+  .edge-label text { font-size: 12px; font-weight: 700; fill: var(--primary-dark); text-anchor: middle; dominant-baseline: central; }
+
+  /* ===== 步骤说明 ===== */
+  .step-bar {
+    margin-top: 14px;
+    padding: 12px 16px;
+    background: #eff6ff;
+    border-left: 4px solid var(--primary);
+    border-radius: 8px;
+    font-size: 14px;
+    line-height: 1.7;
+    min-height: 64px;
+  }
+  .step-bar .step-no { font-weight: 700; color: var(--primary-dark); margin-right: 8px; }
+
+  /* ===== 控制条 ===== */
+  .controls {
+    margin-top: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  button {
+    font-family: inherit;
+    font-size: 14px;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 16px;
+    cursor: pointer;
+    background: #e2e8f0;
+    color: var(--text);
+    transition: all .15s;
+  }
+  button:hover:not(:disabled) { background: #cbd5e1; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--primary); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); }
+  .progress-text { font-size: 13px; color: var(--muted); min-width: 96px; }
+  .speed-box { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-left: auto; }
+  input[type=range] { accent-color: var(--primary); width: 120px; }
+
+  /* ===== 侧栏 ===== */
+  .sidebar { display: flex; flex-direction: column; gap: 18px; }
+  .input-row { display: flex; gap: 8px; }
+  input[type=text] {
+    flex: 1;
+    font-family: inherit;
+    font-size: 14px;
+    padding: 9px 10px;
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    outline: none;
+  }
+  input[type=text]:focus { border-color: var(--primary); }
+  .err { color: #dc2626; font-size: 12.5px; margin-top: 8px; min-height: 18px; }
+  .presets { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+  .presets button { font-size: 13px; text-align: left; padding: 8px 12px; background: #f1f5f9; }
+  .presets button:hover { background: #dbeafe; }
+
+  .phase-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    color: var(--muted);
+    transition: all .2s;
+  }
+  .phase-item .dot {
+    width: 24px; height: 24px;
+    border-radius: 50%;
+    background: #e2e8f0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700;
+    flex-shrink: 0;
+  }
+  .phase-item.active { background: #eff6ff; color: var(--primary-dark); font-weight: 700; }
+  .phase-item.active .dot { background: var(--primary); color: #fff; }
+  .phase-item.done { color: var(--leaf-stroke); }
+  .phase-item.done .dot { background: var(--leaf); color: #fff; }
+
+  table.code-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.code-table th, table.code-table td {
+    border: 1px solid var(--border);
+    padding: 6px 8px;
+    text-align: center;
+  }
+  table.code-table th { background: #f1f5f9; color: var(--primary-dark); }
+  table.code-table td.code { font-family: Consolas, monospace; font-weight: 700; letter-spacing: 1px; }
+  .wpl-line {
+    margin-top: 10px;
+    font-size: 13.5px;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    border-radius: 8px;
+    padding: 10px 12px;
+    line-height: 1.7;
+  }
+  .placeholder { font-size: 13px; color: var(--muted); text-align: center; padding: 14px 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+  .legend span { display: flex; align-items: center; gap: 5px; }
+  .legend i { width: 13px; height: 13px; border-radius: 50%; display: inline-block; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>哈夫曼树（Huffman Tree）构建过程交互式可视化</h1>
+  <p>每一步选取权值最小的两棵树合并，左子树标 0、右子树标 1，直到森林中只剩一棵树</p>
+</header>
+
+<div class="layout">
+  <!-- 左侧：舞台 + 控制 -->
+  <section class="card stage-card">
+    <h2>动画演示区</h2>
+    <div class="svg-wrap">
+      <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--leaf)"></i>叶子节点（初始字符）</span>
+      <span><i style="background:var(--internal)"></i>内部节点（合并生成）</span>
+      <span><i style="background:var(--select)"></i>当前选中</span>
+      <span><i style="background:var(--new)"></i>本步新生成</span>
+    </div>
+    <div class="step-bar" id="stepBar">
+      <span class="step-no" id="stepNo">就绪</span><span id="stepText">请在右侧输入权值并点击「构建哈夫曼树」</span>
+    </div>
+    <div class="controls">
+      <button id="btnReset" title="回到第一步">⏮ 复位</button>
+      <button id="btnPrev" disabled>◀ 上一步</button>
+      <button id="btnPlay" class="primary" disabled>▶ 播放</button>
+      <button id="btnNext" disabled>下一步 ▶</button>
+      <span class="progress-text" id="progressText">0 / 0</span>
+      <div class="speed-box">
+        速度
+        <input type="range" id="speedRange" min="0.5" max="2" step="0.25" value="1">
+        <span id="speedVal">1.0×</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右侧：输入 + 阶段 + 结果 -->
+  <aside class="sidebar">
+    <div class="card">
+      <h2>① 数据输入</h2>
+      <div class="input-row">
+        <input type="text" id="weightInput" value="5, 9, 12, 13, 16, 45" placeholder="输入 2~12 个正整数，逗号分隔">
+        <button class="primary" id="btnBuild">构建</button>
+      </div>
+      <div class="err" id="errMsg"></div>
+      <div class="presets">
+        <button data-preset="5,9,12,13,16,45">预设一：教材经典数据 5, 9, 12, 13, 16, 45</button>
+        <button data-preset="2,3,5,7">预设二：简单示例 2, 3, 5, 7</button>
+        <button data-preset="4,4,4,4">预设三：同权值测试 4, 4, 4, 4（观察决胜规则）</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>② 算法阶段</h2>
+      <div class="phase-item" data-phase="init"><span class="dot">1</span>初始化：n 棵单节点树组成森林</div>
+      <div class="phase-item" data-phase="select"><span class="dot">2</span>选取权值最小的两棵树</div>
+      <div class="phase-item" data-phase="merge"><span class="dot">3</span>合并为新树，左 0 右 1</div>
+      <div class="phase-item" data-phase="done"><span class="dot">4</span>重复 2~3，森林仅剩一棵树</div>
+    </div>
+
+    <div class="card">
+      <h2>③ 哈夫曼编码与 WPL</h2>
+      <div id="resultBox"><div class="placeholder">构建完成后在此展示编码表与带权路径长度</div></div>
+    </div>
+  </aside>
+</div>
+
+<script>
+/* =========================================================
+ * 模块一：全局状态与常量
+ * 设计要点：算法先完整运行并录制「状态快照」，
+ * 播放/单步/回退只是在快照数组上移动指针，逻辑与表现彻底解耦
+ * ========================================================= */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SLOT_W = 92;      // 每个叶子占据的水平槽宽
+const GAP_SLOTS = 1;    // 森林中相邻两棵树之间的空槽
+const LEVEL_H = 118;    // 树的层间垂直距离
+const R = 27;           // 节点圆半径
+
+const state = {
+  nodes: new Map(),     // id -> 节点对象 {id, weight, label, left, right, leaf}
+  nextId: 0,
+  steps: [],            // 快照数组
+  cur: 0,               // 当前快照下标
+  playing: false,
+  timer: null,
+  speed: 1,
+  elCache: new Map()    // id -> {g, circle, ...} SVG 元素缓存，保证元素复用从而触发 CSS 过渡
+};
+
+/* =========================================================
+ * 模块二：哈夫曼算法 —— 纯逻辑，只产出快照，不碰 DOM
+ * 确定性规则：
+ *   1. 每轮按 (权值, 节点id) 双关键字升序，取前两名 —— 同权值时先创建者优先
+ *   2. 先取出者为左子树（边标 0），后取出者为右子树（边标 1）
+ * ========================================================= */
+function buildHuffman(weights) {
+  state.nodes.clear();
+  state.nextId = 0;
+  const labels = 'ABCDEFGHIJKL';
+  const steps = [];
+
+  // 1. 创建叶子节点，初始森林
+  let forest = weights.map((w, i) => {
+    const id = state.nextId++;
+    state.nodes.set(id, { id, weight: w, label: labels[i], left: null, right: null, leaf: true });
+    return id;
+  });
+
+  steps.push({
+    phase: 'init',
+    forest: forest.slice(),
+    selected: [],
+    fresh: null,
+    desc: '初始化森林：把每个权值建成一棵单节点树，共 ' + forest.length + ' 棵树。哈夫曼算法将反复「选最小两棵 → 合并」，直到只剩一棵树。'
+  });
+
+  // 2. 反复合并
+  let round = 0;
+  while (forest.length > 1) {
+    round++;
+    // 双关键字排序：权值优先，id 决胜（确定性的核心）
+    const sorted = forest.slice().sort((a, b) => {
+      const na = state.nodes.get(a), nb = state.nodes.get(b);
+      return na.weight !== nb.weight ? na.weight - nb.weight : na.id - nb.id;
+    });
+    const a = sorted[0], b = sorted[1];
+    const na = state.nodes.get(a), nb = state.nodes.get(b);
+
+    // 快照 A：选中（森林不变，仅高亮）
+    steps.push({
+      phase: 'select',
+      forest: forest.slice(),
+      selected: [a, b],
+      fresh: null,
+      desc: '第 ' + round + ' 轮：在 ' + forest.length + ' 棵树中选取权值最小的两棵 —— ' +
+            nodeName(na) + '（权值 ' + na.weight + '）与 ' + nodeName(nb) + '（权值 ' + nb.weight + '）。' +
+            (na.weight === nb.weight ? '二者权值相同，按「先创建者优先」规则决胜。' : '')
+    });
+
+    // 合并：新内部节点，a 为左(0)、b 为右(1)
+    const pid = state.nextId++;
+    state.nodes.set(pid, {
+      id: pid, weight: na.weight + nb.weight, label: 'N' + pid,
+      left: a, right: b, leaf: false
+    });
+    forest = forest.filter(id => id !== a && id !== b);
+    forest.push(pid);
+
+    // 快照 B：合并完成
+    steps.push({
+      phase: 'merge',
+      forest: forest.slice(),
+      selected: [a, b],
+      fresh: pid,
+      desc: '合并：' + nodeName(na) + ' 作左子树（边标 0）、' + nodeName(nb) + ' 作右子树（边标 1），' +
+            '生成新节点 ' + nodeName(state.nodes.get(pid)) + '，权值 = ' +
+            na.weight + ' + ' + nb.weight + ' = ' + (na.weight + nb.weight) +
+            '。森林由 ' + (forest.length + 1) + ' 棵树变为 ' + forest.length + ' 棵。'
+    });
+  }
+
+  // 3. 终态
+  const root = forest[0];
+  const codes = computeCodes(root);
+  const wpl = computeWpl(root);
+  steps.push({
+    phase: 'done',
+    forest: [root],
+    selected: [],
+    fresh: null,
+    desc: '森林中只剩一棵树，哈夫曼树构建完成！根节点权值 ' + state.nodes.get(root).weight +
+          ' 等于所有叶子权值之和。右侧给出每个字符的哈夫曼编码与带权路径长度 WPL = ' + wpl + '。',
+    codes, wpl
+  });
+  return steps;
+}
+
+function nodeName(n) {
+  return n.leaf ? '字符 ' + n.label : '节点 ' + n.label;
+}
+
+/* 深度优先遍历求编码：左 0 右 1 */
+function computeCodes(root) {
+  const result = [];
+  (function dfs(id, code) {
+    const n = state.nodes.get(id);
+    if (n.leaf) { result.push({ label: n.label, weight: n.weight, code, len: code.length }); return; }
+    dfs(n.left, code + '0');
+    dfs(n.right, code + '1');
+  })(root, '');
+  return result;
+}
+
+/* WPL = Σ(叶子权值 × 该叶子到根的路径长度)，也等于所有内部节点权值之和 */
+function computeWpl(root) {
+  let wpl = 0;
+  (function dfs(id, depth) {
+    const n = state.nodes.get(id);
+    if (n.leaf) { wpl += n.weight * depth; return; }
+    dfs(n.left, depth + 1);
+    dfs(n.right, depth + 1);
+  })(root, 0);
+  return wpl;
+}
+
+/* =========================================================
+ * 模块三：树布局引擎
+ * 思路：叶子按从左到右顺序分配水平槽位，内部节点横坐标取两子节点中点，
+ * 纵坐标由深度决定。对每个快照布局一次，并求出全局统一视口（避免画面缩放跳动）
+ * ========================================================= */
+function layoutStep(step) {
+  const pos = {};
+  let cursor = 0;
+  step.forest.forEach(rootId => {
+    (function place(id, depth) {
+      const n = state.nodes.get(id);
+      if (n.leaf) {
+        pos[id] = { x: cursor * SLOT_W, y: depth * LEVEL_H };
+        cursor++;
+      } else {
+        place(n.left, depth + 1);
+        place(n.right, depth + 1);
+        pos[id] = {
+          x: (pos[n.left].x + pos[n.right].x) / 2,
+          y: depth * LEVEL_H
+        };
+      }
+    })(rootId, 0);
+    cursor += GAP_SLOTS; // 树间留白
+  });
+  return pos;
+}
+
+/* 预计算所有快照的布局，并确定固定 viewBox */
+function buildLayouts(steps) {
+  const layouts = steps.map(layoutStep);
+  let minX = Infinity, maxX = -Infinity, maxY = 0;
+  layouts.forEach(pos => {
+    Object.values(pos).forEach(p => {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
+    });
+  });
+  const pad = 60;
+  const view = { minX: minX - pad, minY: -pad - 10, w: (maxX - minX) + pad * 2, h: maxY + pad * 2 + 10 };
+  return { layouts, view };
+}
+
+/* =========================================================
+ * 模块四：SVG 渲染器 —— 元素按 id 复用，只更新坐标与状态类
+ * 复用是动画平滑的关键：同一个 <g> 元素改变 transform 才会触发 CSS 过渡
+ * ========================================================= */
+const svg = document.getElementById('stage');
+const edgeLayer = document.createElementNS(SVG_NS, 'g');
+const nodeLayer = document.createElementNS(SVG_NS, 'g');
+svg.appendChild(edgeLayer);
+svg.appendChild(nodeLayer);
+
+const nodeEls = new Map();   // id -> {g}
+const edgeEls = new Map();   // key `${pid}-0/1` -> {line, labelG}
+
+function el(name, attrs) {
+  const e = document.createElementNS(SVG_NS, name);
+  Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v));
+  return e;
+}
+
+/* 收集当前快照中所有可见节点（从森林各根向下遍历） */
+function visibleIds(step) {
+  const ids = [];
+  const walk = id => {
+    ids.push(id);
+    const n = state.nodes.get(id);
+    if (!n.leaf) { walk(n.left); walk(n.right); }
+  };
+  step.forest.forEach(walk);
+  return ids;
+}
+
+function render() {
+  const step = state.steps[state.cur];
+  const pos = state.layouts[state.cur];
+  const vis = new Set(visibleIds(step));
+
+  /* --- 边：每个可见内部节点产出两条边（左0右1） --- */
+  vis.forEach(id => {
+    const n = state.nodes.get(id);
+    if (n.leaf) return;
+    [[n.left, '0'], [n.right, '1']].forEach(([cid, bit]) => {
+      const key = id + '-' + bit;
+      const p = pos[id], c = pos[cid];
+      let item = edgeEls.get(key);
+      const isNew = !item;
+      if (isNew) {
+        const line = el('line', { class: 'edge-line' });
+        const labelG = el('g', { class: 'edge-label' });
+        const rect = el('rect', { x: -11, y: -9, width: 22, height: 18, rx: 5 });
+        const txt = el('text', { x: 0, y: 0 });
+        txt.textContent = bit;
+        labelG.appendChild(rect); labelG.appendChild(txt);
+        edgeLayer.appendChild(line); edgeLayer.appendChild(labelG);
+        item = { line, labelG };
+        edgeEls.set(key, item);
+        labelG.classList.add('pop-in');
+      }
+      item.line.setAttribute('x1', p.x);
+      item.line.setAttribute('y1', p.y + R - 4);
+      item.line.setAttribute('x2', c.x);
+      item.line.setAttribute('y2', c.y - R + 4);
+      item.labelG.setAttribute('transform',
+        'translate(' + (p.x + c.x) / 2 + ',' + (p.y + c.y) / 2 + ')');
+    });
+  });
+
+  /* --- 节点 --- */
+  vis.forEach(id => {
+    const n = state.nodes.get(id);
+    const p = pos[id];
+    let item = nodeEls.get(id);
+    const isNew = !item;
+    if (isNew) {
+      const g = el('g', { class: 'node-g' });
+      const circle = el('circle', { r: R });
+      g.appendChild(circle);
+      if (n.leaf) {
+        const t1 = el('text', { class: 'lbl', y: -6 }); t1.textContent = n.label;
+        const t2 = el('text', { class: 'wgt', y: 11 }); t2.textContent = n.weight;
+        g.appendChild(t1); g.appendChild(t2);
+      } else {
+        const tag = el('text', { class: 'lbl', y: -R - 9, 'fill': '#64748b' });
+        tag.textContent = n.label;
+        const t = el('text', { class: 'wgt', y: 5 }); t.textContent = n.weight;
+        g.appendChild(tag); g.appendChild(t);
+      }
+      nodeLayer.appendChild(g);
+      item = { g };
+      nodeEls.set(id, item);
+    }
+    item.g.setAttribute('transform', 'translate(' + p.x + ',' + p.y + ')');
+    item.g.classList.toggle('leaf', n.leaf);
+    item.g.classList.toggle('internal', !n.leaf);
+    item.g.classList.toggle('selected', step.selected.includes(id));
+    item.g.classList.toggle('fresh', step.fresh === id);
+    if (isNew) item.g.classList.add('pop-in');
+    else item.g.classList.remove('pop-in');
+  });
+
+  updatePanels(step);
+}
+
+/* =========================================================
+ * 模块五：面板联动（步骤文字、阶段指示、编码表、按钮状态）
+ * ========================================================= */
+const phaseOrder = ['init', 'select', 'merge', 'done'];
+function updatePanels(step) {
+  document.getElementById('stepNo').textContent = '第 ' + (state.cur + 1) + ' 步';
+  document.getElementById('stepText').textContent = step.desc;
+  document.getElementById('progressText').textContent = (state.cur + 1) + ' / ' + state.steps.length;
+
+  document.querySelectorAll('.phase-item').forEach(item => {
+    const ph = item.dataset.phase;
+    item.classList.toggle('active', ph === step.phase);
+    item.classList.toggle('done', phaseOrder.indexOf(ph) < phaseOrder.indexOf(step.phase) || step.phase === 'done');
+  });
+
+  const box = document.getElementById('resultBox');
+  if (step.phase === 'done') {
+    let rows = step.codes.map(c =>
+      '<tr><td>' + c.label + '</td><td>' + c.weight + '</td><td class="code">' + c.code + '</td><td>' + c.len + '</td></tr>'
+    ).join('');
+    box.innerHTML =
+      '<table class="code-table"><tr><th>字符</th><th>权值</th><th>编码</th><th>码长</th></tr>' + rows + '</table>' +
+      '<div class="wpl-line"><b>WPL（带权路径长度）= ' + step.wpl + '</b><br>' +
+      '计算方式：Σ 叶子权值 × 到根路径长度，同时也等于全部内部节点权值之和。</div>';
+  } else {
+    box.innerHTML = '<div class="placeholder">构建完成后在此展示编码表与带权路径长度</div>';
+  }
+
+  document.getElementById('btnPrev').disabled = state.cur === 0;
+  document.getElementById('btnNext').disabled = state.cur === state.steps.length - 1;
+}
+
+/* =========================================================
+ * 模块六：播放控制
+ * ========================================================= */
+function stopPlay() {
+  state.playing = false;
+  clearInterval(state.timer);
+  document.getElementById('btnPlay').textContent = '▶ 播放';
+}
+function togglePlay() {
+  if (state.playing) { stopPlay(); return; }
+  if (state.cur === state.steps.length - 1) state.cur = 0; // 播完后再次点击则从头播
+  state.playing = true;
+  document.getElementById('btnPlay').textContent = '⏸ 暂停';
+  state.timer = setInterval(() => {
+    if (state.cur >= state.steps.length - 1) { stopPlay(); return; }
+    state.cur++;
+    render();
+  }, 1600 / state.speed);
+  render();
+}
+function gotoStep(i) {
+  stopPlay();
+  state.cur = Math.max(0, Math.min(state.steps.length - 1, i));
+  render();
+}
+
+/* =========================================================
+ * 模块七：输入校验与构建入口
+ * ========================================================= */
+function parseWeights(raw) {
+  const parts = raw.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+  if (parts.length < 2) return { err: '至少需要输入 2 个权值（哈夫曼树需要两棵树才能开始合并）' };
+  if (parts.length > 12) return { err: '为保证画面清晰，最多支持 12 个权值' };
+  const weights = [];
+  for (const s of parts) {
+    if (!/^\d+$/.test(s)) return { err: '「' + s + '」不是合法的正整数，请检查输入' };
+    const v = parseInt(s, 10);
+    if (v < 1 || v > 999) return { err: '权值需在 1 ~ 999 之间，发现「' + s + '」' };
+    weights.push(v);
+  }
+  return { weights };
+}
+
+function startBuild() {
+  const raw = document.getElementById('weightInput').value;
+  const errBox = document.getElementById('errMsg');
+  const parsed = parseWeights(raw);
+  if (parsed.err) { errBox.textContent = '⚠ ' + parsed.err; return; }
+  errBox.textContent = '';
+
+  stopPlay();
+  state.steps = buildHuffman(parsed.weights);
+  const built = buildLayouts(state.steps);
+  state.layouts = built.layouts;
+  state.view = built.view;
+  state.cur = 0;
+
+  // 清空画布与缓存，准备新一轮渲染
+  edgeLayer.innerHTML = '';
+  nodeLayer.innerHTML = '';
+  nodeEls.clear();
+  edgeEls.clear();
+  svg.setAttribute('viewBox', state.view.minX + ' ' + state.view.minY + ' ' + state.view.w + ' ' + state.view.h);
+
+  document.getElementById('btnPlay').disabled = false;
+  document.getElementById('btnNext').disabled = false;
+  render();
+}
+
+/* =========================================================
+ * 模块八：事件绑定
+ * ========================================================= */
+document.getElementById('btnBuild').addEventListener('click', startBuild);
+document.getElementById('btnPlay').addEventListener('click', togglePlay);
+document.getElementById('btnPrev').addEventListener('click', () => gotoStep(state.cur - 1));
+document.getElementById('btnNext').addEventListener('click', () => gotoStep(state.cur + 1));
+document.getElementById('btnReset').addEventListener('click', () => gotoStep(0));
+document.querySelectorAll('.presets button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.getElementById('weightInput').value = btn.dataset.preset;
+    startBuild();
+  });
+});
+document.getElementById('speedRange').addEventListener('input', e => {
+  state.speed = parseFloat(e.target.value);
+  document.getElementById('speedVal').textContent = state.speed.toFixed(2).replace(/0$/, '') + '×';
+  if (state.playing) { stopPlay(); togglePlay(); } // 以新速度重启定时器
+});
+document.getElementById('weightInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') startBuild();
+});
+
+/* 页面载入后自动构建默认数据，开箱即看 */
+startBuild();
+</script>
+</body>
+</html>
